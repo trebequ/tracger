@@ -41,6 +41,23 @@ MOTIVATIONAL_QUOTES = [
     ("“Knowledge isn't acquired in sudden leaps, but in quiet, steady increments. Be proud of every page turned.”", "📚 Quiet Increment"),
     ("“When focus feels elusive, remember: even twenty minutes of honest work leaves you leagues ahead of where you woke up.”", "🕊️ The Grace of Small Steps"),
     ("“Mastery is simply persistence in disguise. Keep your head down, trust the process, and let compounding do the heavy lifting.”", "💎 The Art of Mastery"),
+    ("“Perfectionism is just procrastination wearing a fancy tuxedo. Draft the messy version first and polish it later.”", "📝 Progress Over Polish"),
+    ("“You do not have to feel ready to begin. Readiness is something you build during the first ten minutes of trying.”", "🔑 Unlocking Readiness"),
+    ("“Attention is like a spotlight: when you scatter it across ten tabs, everything looks dim. Aim it at one page and watch it glow.”", "🔦 The Spotlight Effect"),
+    ("“The quiet satisfaction of closing your books knowing you gave an honest effort beats the relief of avoiding them every single time.”", "🌙 Honest Satisfaction"),
+    ("“Confusion isn't a sign that you're bad at this; it's the exact feeling of your brain rewiring itself to hold a new idea.”", "🧩 Mental Rewiring"),
+    ("“Treat your focus block like an appointment with someone you deeply respect: show up on time and give it your undivided presence.”", "🤝 Respect Your Time"),
+    ("“Big ambitions are built out of wonderfully ordinary Tuesdays. Make today count without needing fireworks.”", "📅 Ordinary Greatness"),
+    ("“If a mountain looks too tall from the bottom, stop staring at the summit and just look at the next ten feet of trail.”", "🥾 Trail Focus"),
+    ("“Your future self isn't asking you to be superhuman today—just slightly more consistent than yesterday.”", "📐 One Percent Better"),
+    ("“Silence the inner critic that demands instant brilliance. Give yourself permission to be a clumsy, curious beginner today.”", "🌱 Curious Beginner"),
+    ("“Every distracting ping can wait forty minutes. Your goals, however, deserve first place in line.”", "🔕 Protecting Peace"),
+    ("“Steady learners don't rely on bursts of luck; they build systems that carry them smoothly even on low-energy days.”", "⚙️ Quiet Systems"),
+    ("“Reading passively feels comfortable; testing yourself feels tricky—and that slight friction is where real memory is forged.”", "🔥 Productive Friction"),
+    ("“You've survived 100% of the tough chapters you thought would defeat you before. Today's material is no different.”", "🧭 Proven Resilience"),
+    ("“Let your curiosity outlast your hesitation. Open the first page just to see what's inside, and let momentum do the rest.”", "🔭 Follow Curiosity"),
+    ("“A calm mind learns twice as fast as a rushed one. Breathe, slow down, and take one concept cleanly at a time.”", "🍃 Calm Clarity"),
+    ("“Nothing changes until you begin, and everything shifts the moment you log that very first focused minute.”", "⏱️ Minute One"),
 ]
 
 DAILY_CHALLENGES = [
@@ -76,6 +93,22 @@ DAILY_CHALLENGES = [
     "Pick one diagram or summary from earlier this week and spend 3 minutes refining or clarifying it.",
     "Reflect on your streak: celebrate showing up today, regardless of how easy or difficult the material felt.",
     "End your session by writing down the very first action item for tomorrow, so future you can start without friction.",
+    "Use the 'two-tab limit' rule for one full study block: only your notes and one primary resource open at a time.",
+    "Before diving into new material, spend 5 minutes reviewing yesterday's summary to warm up your memory.",
+    "Mute group chats and non-essential notifications for just one focused block and notice how much lighter your mind feels.",
+    "Turn one intimidating wall of text into a simple 4-bullet outline in your own words.",
+    "Draw a quick mind-map or flowchart connecting three ideas you studied today.",
+    "Set a clear 'stop condition' before starting (e.g., 'finish 10 practice items' or 'summarize 2 sections') so you know what done looks like.",
+    "Keep a glass of water and a healthy snack nearby before starting so you don't wander off mid-flow.",
+    "After finishing a tough problem, pause for 20 seconds to ask yourself *why* the solution worked, not just *what* the answer is.",
+    "Do a quick 60-second tidy of your digital desktop or downloads folder before opening your study materials.",
+    "Write a encouraging sticky note for tomorrow's version of yourself and leave it on your notebook.",
+    "Spend the last 5 minutes of your session listing 3 things you understand better now than you did an hour ago.",
+    "Try studying in full-screen mode for one session so visual clutter from other windows disappears completely.",
+    "Read a tricky definition slowly twice, then cover it up and write what it means as if explaining to a younger sibling.",
+    "Pair your study start with a consistent cue—a specific instrumental playlist, lighting a lamp, or clearing your desk—to train your focus habit.",
+    "Notice the moment you feel tempted to check your phone, wait 60 seconds, and return to the sentence in front of you.",
+    "End your final session of the day on a clean stopping point rather than mid-confusion, making tomorrow's start effortless.",
 ]
 
 class MotivationCog:
@@ -106,25 +139,30 @@ class MotivationCog:
                     await interaction.followup.send("ℹ️ No motivation channel set yet. Use `/motivationchannel #channel` to configure one!", ephemeral=True)
 
         @tree.command(name="motivate", description="Post or preview today's quirky motivational quote and study stats")
-        async def motivate_command(interaction: discord.Interaction):
+        @app_commands.describe(fresh="Set True for a fresh random quote and challenge instead of today's scheduled card")
+        async def motivate_command(interaction: discord.Interaction, fresh: bool = False):
             await interaction.response.defer()
             guild_id = interaction.guild_id or 0
-            embed = await self.build_motivation_embed(guild_id)
+            embed = await self.build_motivation_embed(guild_id, random_pick=fresh)
             await interaction.followup.send(embed=embed)
 
         # Start 8:00 AM IST daily motivation schedule loop
         if not self.daily_task or self.daily_task.done():
             self.daily_task = asyncio.create_task(self._daily_motivation_loop())
 
-    async def build_motivation_embed(self, guild_id: int) -> discord.Embed:
+    async def build_motivation_embed(self, guild_id: int, random_pick: bool = False) -> discord.Embed:
         """Builds a quirky, wholesome, community-oriented daily motivation card."""
         now_ist = datetime.now(IST_OFFSET)
         date_str = now_ist.strftime("%A, %B %d")
 
-        # Pick quote based on calendar date so the entire server shares the same daily thought
-        day_seed = int(now_ist.strftime("%Y%m%d"))
-        quote, theme = MOTIVATIONAL_QUOTES[day_seed % len(MOTIVATIONAL_QUOTES)]
-        challenge = DAILY_CHALLENGES[day_seed % len(DAILY_CHALLENGES)]
+        if random_pick:
+            quote, theme = random.choice(MOTIVATIONAL_QUOTES)
+            challenge = random.choice(DAILY_CHALLENGES)
+        else:
+            # Pick quote based on calendar date so the entire server shares the same daily thought
+            day_seed = int(now_ist.strftime("%Y%m%d"))
+            quote, theme = MOTIVATIONAL_QUOTES[day_seed % len(MOTIVATIONAL_QUOTES)]
+            challenge = DAILY_CHALLENGES[day_seed % len(DAILY_CHALLENGES)]
 
         embed = discord.Embed(
             title=f"☀️ Morning Momentum — {date_str}",
