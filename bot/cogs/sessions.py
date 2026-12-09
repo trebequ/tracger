@@ -303,12 +303,8 @@ class SessionsCog:
         @tree.command(name="end", description="End your current session and generate a study report")
         async def end_command(interaction: discord.Interaction):
             session = self.bot.active_sessions.get(interaction.user.id)
-            if not session:
-                await interaction.response.send_message("❌ No active session to end.", ephemeral=True)
-                return
-
             # If inside the session thread, respond publicly within the thread; otherwise keep ephemeral
-            is_inside_thread = (session.thread_id is not None and interaction.channel_id == session.thread_id)
+            is_inside_thread = (session is not None and session.thread_id is not None and interaction.channel_id == session.thread_id)
             await interaction.response.defer(ephemeral=not is_inside_thread)
             await self.end_session_internal(interaction)
 
@@ -401,7 +397,7 @@ class SessionsCog:
             thread = await target_channel.create_thread(
                 name=thread_name,
                 type=discord.ChannelType.private_thread,
-                auto_archive_duration=60
+                auto_archive_duration=1440
             )
             return thread
         except discord.Forbidden:
@@ -414,7 +410,7 @@ class SessionsCog:
             thread = await target_channel.create_thread(
                 name=thread_name,
                 type=discord.ChannelType.public_thread,
-                auto_archive_duration=60
+                auto_archive_duration=1440
             )
             return thread
         except discord.Forbidden:
@@ -518,10 +514,11 @@ class SessionsCog:
             state.control_message_id = ctrl_msg.id
 
             # Add duration info for check-in context
+            cadence_desc = self.bot.checkin_cog.describe_checkin_cadence(planned_mins)
             if planned_mins:
-                checkin_info = f"⏱️ Planned: **{format_duration(planned_mins * 60)}** • Check-ins based on session length"
+                checkin_info = f"⏱️ Planned: **{format_duration(planned_mins * 60)}** • {cadence_desc}"
             else:
-                checkin_info = "⏱️ Open-ended session • First check-in in **30 minutes**, then every **25 minutes**"
+                checkin_info = f"⏱️ Open-ended session • {cadence_desc}"
             await thread.send(checkin_info)
         else:
             # No thread — fall back to inline response
@@ -743,15 +740,69 @@ class SessionsCog:
         user_id = interaction.user.id
         result = await self.end_session_core(user_id)
         if not result:
+            # Fallback: close any orphaned unclosed session in the database
+            orphan_summary = await self.bot.db.close_orphaned_session(user_id)
+            if not orphan_summary:
+                msg = "❌ No active study session found to end."
+                if interaction.response.is_done():
+                    await interaction.followup.send(msg, ephemeral=True)
+                else:
+                    await interaction.response.send_message(msg, ephemeral=True)
+                return
+
+            embed = build_session_summary_embed(
+                user=interaction.user,
+                subject=orphan_summary["subject"],
+                topic=orphan_summary["topic"],
+                total_seconds=orphan_summary["total_seconds"],
+                segment_count=orphan_summary["segment_count"],
+                checkins_done=orphan_summary["checkins_done"],
+                checkins_total=orphan_summary["checkins_total"],
+                current_streak=orphan_summary["current_streak"],
+                daily_total_seconds=orphan_summary["today_total_seconds"],
+                daily_goal_minutes=orphan_summary["daily_goal_minutes"],
+                planned_minutes=orphan_summary.get("planned_minutes")
+            )
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+
+            if isinstance(interaction.channel, discord.Thread) and interaction.channel.name.startswith("📖"):
+                async def _delayed_orphan_delete(th):
+                    await asyncio.sleep(30)
+                    try:
+                        await th.delete(reason="Tracger study session ended - throwaway cleanup")
+                    except Exception:
+                        pass
+                asyncio.create_task(_delayed_orphan_delete(interaction.channel))
+
+            guild_id = interaction.guild_id or orphan_summary.get("guild_id", 0)
+            await self.bot.refresh_dashboard(guild_id)
+            await self.bot.refresh_hub(guild_id)
             return
 
         summary, embed, session = result
 
         # Handle thread cleanup and summary delivery
-        if session.thread_id:
-            thread = self.bot.get_channel(session.thread_id)
+        thread_id = session.thread_id
+        if not thread_id and isinstance(interaction.channel, discord.Thread) and interaction.channel.name.startswith("📖"):
+            thread_id = interaction.channel_id
+
+        if thread_id:
+            thread = self.bot.get_channel(thread_id)
+            if not thread:
+                try:
+                    thread = await self.bot.fetch_channel(thread_id)
+                except Exception:
+                    thread = None
             if thread:
-                if interaction.channel_id == session.thread_id:
+                if getattr(thread, "archived", False):
+                    try:
+                        await thread.edit(archived=False)
+                    except Exception:
+                        pass
+                if interaction.channel_id == thread_id:
                     # User clicked End inside the thread: post summary, then delete thread to clear channel clutter
                     try:
                         await interaction.followup.send(embed=embed)

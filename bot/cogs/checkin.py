@@ -1,3 +1,4 @@
+import random
 import asyncio
 from datetime import datetime, timezone
 import discord
@@ -64,36 +65,62 @@ class CheckinCog:
 
     def calculate_next_interval_seconds(self, session) -> int | None:
         """
-        Determines the number of seconds until the next check-in.
+        Determines the number of seconds until the next check-in using
+        randomized jitter + miss-responsive adaptive pacing.
         Returns None if no more check-ins should be scheduled.
 
-        Timed sessions:
-          ≤ 30min → single check-in at halfway, then done
-          31–90min → every 30 minutes
-          90+ min → every 45 minutes
+        Short timed sessions (≤ 30m):
+          Single check-in at halfway, then done.
 
-        Open-ended sessions (graduated):
-          1st check-in → after 30 minutes
-          2nd+ → every 25 minutes (with a notice message)
+        Miss-responsive tightening (any session > 30m or open-ended):
+          1 consecutive miss  → 12–18 minutes
+          2+ consecutive misses → 8–12 minutes
+
+        On-track flow (0 misses, randomized jitter + flow stretch):
+          31–90m planned  → 22–32m (stretches to 28–38m after 2+ check-ins)
+          91m+ planned    → 32–45m (stretches to 40–52m after 2+ check-ins)
+          Open-ended      → 24–32m first, 22–30m next (30–38m after 3+ check-ins)
         """
+        missed = getattr(session, "missed_checkins", 0) or 0
+        count = getattr(session, "checkin_count", 0) or 0
+
+        if session.planned_minutes and session.planned_minutes <= 30:
+            if count == 0:
+                return max(5, session.planned_minutes // 2) * 60
+            return None
+
+        # Tighten cadence if the user missed recent check-ins
+        if missed >= 2:
+            return random.randint(8, 12) * 60
+        if missed == 1:
+            return random.randint(12, 18) * 60
+
+        # On-track: randomized jitter window that rewards steady flow
         if session.planned_minutes:
-            # Timed session logic
-            if session.planned_minutes <= 30:
-                if session.checkin_count == 0:
-                    # Single check-in at halfway
-                    return max(5, session.planned_minutes // 2) * 60
-                else:
-                    return None  # No more check-ins for short sessions
-            elif session.planned_minutes <= 90:
-                return 30 * 60
+            if session.planned_minutes <= 90:
+                low, high = (28, 38) if count >= 2 else (22, 32)
             else:
-                return 45 * 60
+                low, high = (40, 52) if count >= 2 else (32, 45)
         else:
-            # Open-ended: graduated intervals
-            if session.checkin_count == 0:
-                return 30 * 60  # First at 30 min
+            if count == 0:
+                low, high = (24, 32)
+            elif count >= 3:
+                low, high = (28, 38)
             else:
-                return 25 * 60  # Then every 25 min
+                low, high = (22, 30)
+
+        return random.randint(low, high) * 60
+
+    def describe_checkin_cadence(self, planned_minutes: int | None) -> str:
+        """Human-readable description of the check-in cadence for a session."""
+        if not planned_minutes:
+            return "Dynamic check-ins (~**22–38 minutes**, adapts to responses)"
+        if planned_minutes <= 30:
+            half = max(5, planned_minutes // 2)
+            return f"Single check-in at **{half} minutes**"
+        if planned_minutes <= 90:
+            return "Dynamic check-ins (~**22–38 minutes**, adapts to responses)"
+        return "Dynamic check-ins (~**32–52 minutes**, adapts to responses)"
 
     def schedule_reminder(self, session):
         self.cancel_reminder(session)
@@ -108,10 +135,20 @@ class CheckinCog:
         session.checkin_task = None
 
     async def _get_checkin_channel(self, session):
-        """Get the thread channel for check-ins, falling back to the original channel."""
+        """Get the thread channel for check-ins, falling back to fetch_channel and original channel."""
         if session.thread_id:
             channel = self.bot.get_channel(session.thread_id)
+            if not channel:
+                try:
+                    channel = await self.bot.fetch_channel(session.thread_id)
+                except Exception:
+                    channel = None
             if channel:
+                if getattr(channel, "archived", False):
+                    try:
+                        await channel.edit(archived=False)
+                    except Exception:
+                        pass
                 return channel
         return self.bot.get_channel(session.channel_id)
 
@@ -164,6 +201,11 @@ class CheckinCog:
 
             view = CheckInPromptView(self, user_id, checkin_id)
             await channel.send(content=f"<@{user_id}>", embed=embed, view=view)
+
+            # Always schedule the next check-in immediately so even if this one is missed,
+            # the user still gets prompted again without needing to leave & rejoin VC.
+            # (If the user clicks the check-in button, schedule_reminder resets the timer from then.)
+            self.schedule_reminder(session)
 
         except asyncio.CancelledError:
             pass
