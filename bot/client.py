@@ -83,6 +83,32 @@ class TracgerBot(discord.Client):
         await self.study_hub_cog.setup()
         await self.motivation_cog.setup()
 
+        # 2b. Restore any unclosed sessions from DB (survives bot restarts/redeploys)
+        try:
+            open_sessions = await self.db.get_open_sessions()
+            for row in open_sessions:
+                state = SessionState(
+                    user_id=row["user_id"],
+                    guild_id=row["guild_id"],
+                    channel_id=0,
+                    session_id=row["session_id"],
+                    subject=row["subject"],
+                    topic=row["topic"],
+                    planned_minutes=row["planned_minutes"],
+                    start_time=row["start_time"],
+                    current_segment_id=row["current_segment_id"],
+                    segment_start_time=row["segment_start_time"],
+                    accumulated_seconds=row["accumulated_seconds"],
+                    status=row["status"],
+                )
+                self.active_sessions[row["user_id"]] = state
+                if state.status == "active":
+                    self.checkin_cog.schedule_reminder(state)
+            if open_sessions:
+                print(f"♻️ Restored {len(open_sessions)} unclosed session(s) from database.")
+        except Exception as e:
+            print(f"⚠️ Failed to restore open sessions: {e}")
+
         # 3. Slash command syncing
         if self.config.guild_id:
             guild_obj = discord.Object(id=self.config.guild_id)

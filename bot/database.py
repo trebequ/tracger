@@ -289,6 +289,91 @@ class Database:
             "daily_goal_minutes": goal
         }
 
+    async def get_open_sessions(self) -> list[dict]:
+        """Returns all unclosed ('active' or 'paused') sessions with their accumulated seconds and open segment."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("""
+                SELECT session_id, user_id, guild_id, subject, topic, planned_minutes, start_time, status
+                FROM sessions
+                WHERE status IN ('active', 'paused')
+                ORDER BY session_id ASC;
+            """)
+            session_rows = await cursor.fetchall()
+
+            results = []
+            for s in session_rows:
+                seg_cur = await db.execute("""
+                    SELECT segment_id, start_time, end_time
+                    FROM segments
+                    WHERE session_id = ?
+                    ORDER BY segment_id ASC;
+                """, (s["session_id"],))
+                segs = await seg_cur.fetchall()
+
+                accumulated = 0
+                open_seg_id = None
+                open_seg_start = None
+                for seg in segs:
+                    if seg["end_time"]:
+                        st = datetime.fromisoformat(seg["start_time"])
+                        en = datetime.fromisoformat(seg["end_time"])
+                        accumulated += max(0, int((en - st).total_seconds()))
+                    else:
+                        open_seg_id = seg["segment_id"]
+                        open_seg_start = datetime.fromisoformat(seg["start_time"])
+
+                results.append({
+                    "session_id": s["session_id"],
+                    "user_id": s["user_id"],
+                    "guild_id": s["guild_id"],
+                    "subject": s["subject"],
+                    "topic": s["topic"],
+                    "planned_minutes": s["planned_minutes"],
+                    "start_time": datetime.fromisoformat(s["start_time"]),
+                    "status": s["status"],
+                    "accumulated_seconds": accumulated,
+                    "current_segment_id": open_seg_id,
+                    "segment_start_time": open_seg_start,
+                })
+            return results
+
+    async def close_orphaned_session(self, user_id: int) -> dict | None:
+        """Closes any unclosed DB session for user_id if memory state was lost, returning end_session summary."""
+        now = datetime.now(timezone.utc)
+        now_str = now.isoformat()
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("""
+                SELECT session_id FROM sessions
+                WHERE user_id = ? AND status IN ('active', 'paused')
+                ORDER BY session_id DESC LIMIT 1;
+            """, (user_id,))
+            row = await cursor.fetchone()
+            if not row:
+                return None
+
+            session_id = row["session_id"]
+            # Close any open segments
+            await db.execute("""
+                UPDATE segments SET end_time = ?
+                WHERE session_id = ? AND end_time IS NULL;
+            """, (now_str, session_id))
+
+            seg_cur = await db.execute("""
+                SELECT start_time, end_time FROM segments WHERE session_id = ?;
+            """, (session_id,))
+            segs = await seg_cur.fetchall()
+            total_secs = 0
+            for seg in segs:
+                if seg["start_time"] and seg["end_time"]:
+                    st = datetime.fromisoformat(seg["start_time"])
+                    en = datetime.fromisoformat(seg["end_time"])
+                    total_secs += max(0, int((en - st).total_seconds()))
+            await db.commit()
+
+        return await self.end_session(session_id, total_secs)
+
     async def log_checkin(self, session_id: int, user_id: int) -> int:
         now_str = datetime.now(timezone.utc).isoformat()
         async with aiosqlite.connect(self.db_path) as db:
